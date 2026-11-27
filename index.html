@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Trading Chart — AJUDAN</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #131722; color: #d1d4dc; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; background: #1e222d; border-bottom: 1px solid #2a2e39; }
+  .group { display: flex; gap: 4px; align-items: center; overflow-x: auto; }
+  .sep { width: 1px; height: 22px; background: #2a2e39; margin: 0 2px; flex: 0 0 auto; }
+  button.chip { background: #2a2e39; color: #d1d4dc; border: 1px solid transparent; border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  button.chip:hover { background: #363c4e; }
+  button.chip.active { background: #2962ff; color: #fff; }
+  button.chip.toggle.active { background: #f0b90b; color: #131722; font-weight: 600; }
+  .legend { padding: 6px 10px; font-size: 13px; background: #131722; border-bottom: 1px solid #1e222d; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+  .legend .sym { font-weight: 700; font-size: 14px; color: #fff; }
+  .legend .muted, .muted { color: #787b86; }
+  .up { color: #26a69a; } .down { color: #ef5350; }
+  #charts { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #mainChart { flex: 1 1 auto; min-height: 0; position: relative; }
+  #rsiChart { flex: 0 0 110px; border-top: 1px solid #1e222d; position: relative; }
+  #rsiChart.hidden { display: none; }
+  .paneLabel { position: absolute; left: 10px; top: 6px; font-size: 11px; color: #787b86; z-index: 5; pointer-events: none; }
+  .statusbar { padding: 5px 10px; font-size: 12px; background: #1e222d; border-top: 1px solid #2a2e39; display: flex; gap: 14px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #787b86; }
+  .dot.live { background: #26a69a; } .dot.err { background: #ef5350; }
+  #errBox { display: none; padding: 10px; background: #3a2323; color: #ffb3b0; font-size: 13px; text-align: center; }
+  #errBox button { margin-left: 10px; background: #ef5350; color: #fff; border: 0; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <div class="group" id="symGroup"></div>
+  <div class="sep"></div>
+  <div class="group" id="tfGroup"></div>
+  <div class="sep"></div>
+  <div class="group">
+    <button class="chip toggle active" id="emaBtn">EMA 20/50</button>
+    <button class="chip toggle active" id="rsiBtn">RSI 14</button>
+    <button class="chip toggle" id="hlineBtn">+ H-Line</button>
+    <button class="chip" id="clearBtn">Hapus Garis</button>
+  </div>
+</div>
+<div class="legend">
+  <span class="sym" id="lgSym">GOLD (PAXG ≈ XAUUSD)</span>
+  <span class="muted" id="lgPair">PAXG / USDT · 1h</span>
+  <span id="lgOhlc">O — H — L — C —</span>
+  <span id="lgChg"></span>
+  <span class="muted" id="lgStats"></span>
+</div>
+<div id="errBox"><span id="errText"></span><button onclick="loadAll(true)">Coba Lagi</button></div>
+<div id="charts">
+  <div id="mainChart"></div>
+  <div id="rsiChart"><div class="paneLabel">RSI 14 · <span id="rsiVal">—</span></div></div>
+</div>
+<div class="statusbar">
+  <span><span class="dot" id="statusDot"></span><span id="statusText">Memuat…</span></span>
+  <span class="muted" id="lastUpd"></span>
+</div>
+
+<script>
+const SYMBOLS = [
+  { id:'PAXGUSDT', label:'GOLD', name:'GOLD (PAXG ≈ XAUUSD)', pair:'PAXG / USDT', prec:2 },
+  { id:'BTCUSDT',  label:'BTC',  name:'Bitcoin',  pair:'BTC / USDT',  prec:2 },
+  { id:'ETHUSDT',  label:'ETH',  name:'Ethereum', pair:'ETH / USDT',  prec:2 },
+  { id:'SOLUSDT',  label:'SOL',  name:'Solana',   pair:'SOL / USDT',  prec:3 },
+  { id:'BNBUSDT',  label:'BNB',  name:'BNB',      pair:'BNB / USDT',  prec:3 },
+  { id:'XRPUSDT',  label:'XRP',  name:'XRP',      pair:'XRP / USDT',  prec:4 },
+  { id:'DOGEUSDT', label:'DOGE', name:'Dogecoin', pair:'DOGE / USDT', prec:5 },
+];
+const TFS = ['1m','5m','15m','1h','4h','1d','1w'];
+const OKX_BAR = { '1m':'1m','5m':'5m','15m':'15m','1h':'1H','4h':'4H','1d':'1D','1w':'1W' };
+const KRAKEN_PAIR = { PAXGUSDT:'PAXGUSD', BTCUSDT:'XXBTZUSD', ETHUSDT:'XETHZUSD', SOLUSDT:'SOLUSD', BNBUSDT:null, XRPUSDT:'XXRPZUSD', DOGEUSDT:'XDGUSD' };
+const KRAKEN_MIN = { '1m':1,'5m':5,'15m':15,'1h':60,'4h':240,'1d':1440,'1w':10080 };
+const COINBASE_PAIR = { PAXGUSDT:'PAXG-USD', BTCUSDT:'BTC-USD', ETHUSDT:'ETH-USD', SOLUSDT:'SOL-USD', BNBUSDT:'BNB-USD', XRPUSDT:'XRP-USD', DOGEUSDT:'DOGE-USD' };
+const COINBASE_GRAN = { '1m':60,'5m':300,'15m':900,'1h':3600,'4h':21600,'1d':86400,'1w':86400 };
+
+let state = { symbol:'PAXGUSDT', interval:'1h', ema:true, rsi:true, draw:false };
+let candles = [], candleMap = new Map(), lastTime = 0, stats = null, sourceName = '';
+let ws = null, pollTimer = null, wsMode = false;
+const hlines = new Map();
+let priceLines = [];
+
+const $ = id => document.getElementById(id);
+const symInfo = () => SYMBOLS.find(s => s.id === state.symbol);
+const fmt = (v, p) => v == null ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits:p, maximumFractionDigits:p });
+
+SYMBOLS.forEach(s => {
+  const b = document.createElement('button');
+  b.className = 'chip' + (s.id === state.symbol ? ' active' : '');
+  b.textContent = s.label; b.dataset.sym = s.id;
+  b.onclick = () => { state.symbol = s.id; document.querySelectorAll('#symGroup .chip').forEach(c => c.classList.toggle('active', c.dataset.sym === s.id)); loadAll(true); };
+  $('symGroup').appendChild(b);
+});
+TFS.forEach(tf => {
+  const b = document.createElement('button');
+  b.className = 'chip' + (tf === state.interval ? ' active' : '');
+  b.textContent = tf; b.dataset.tf = tf;
+  b.onclick = () => { state.interval = tf; document.querySelectorAll('#tfGroup .chip').forEach(c => c.classList.toggle('active', c.dataset.tf === tf)); loadAll(true); };
+  $('tfGroup').appendChild(b);
+});
+
+const chartOpts = {
+  layout: { background: { color:'#131722' }, textColor:'#d1d4dc' },
+  grid: { vertLines: { color:'#1e222d' }, horzLines: { color:'#1e222d' } },
+  timeScale: { timeVisible:true, secondsVisible:false, borderColor:'#2a2e39' },
+  rightPriceScale: { borderColor:'#2a2e39' },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+};
+const mainChart = LightweightCharts.createChart($('mainChart'), chartOpts);
+const candleSeries = mainChart.addCandlestickSeries({ upColor:'#26a69a', downColor:'#ef5350', borderVisible:false, wickUpColor:'#26a69a', wickDownColor:'#ef5350' });
+const volSeries = mainChart.addHistogramSeries({ priceScaleId:'vol', lastValueVisible:false, priceLineVisible:false });
+mainChart.priceScale('vol').applyOptions({ scaleMargins: { top:0.82, bottom:0 } });
+candleSeries.priceScale().applyOptions({ scaleMargins: { top:0.06, bottom:0.2 } });
+const ema20Series = mainChart.addLineSeries({ color:'#f0b90b', lineWidth:1, lastValueVisible:false, priceLineVisible:false, crosshairMarkerVisible:false });
+const ema50Series = mainChart.addLineSeries({ color:'#b39ddb', lineWidth:1, lastValueVisible:false, priceLineVisible:false, crosshairMarkerVisible:false });
+const rsiChart = LightweightCharts.createChart($('rsiChart'), chartOpts);
+const rsiSeries = rsiChart.addLineSeries({ color:'#b39ddb', lineWidth:1, lastValueVisible:true, priceLineVisible:false });
+rsiSeries.createPriceLine({ price:70, color:'#363c4e', lineStyle:LightweightCharts.LineStyle.Dashed, title:'' });
+rsiSeries.createPriceLine({ price:30, color:'#363c4e', lineStyle:LightweightCharts.LineStyle.Dashed, title:'' });
+
+let syncing = false;
+function syncRange(src, dst) {
+  src.timeScale().subscribeVisibleLogicalRangeChange(range => {
+    if (syncing || !range) return; syncing = true;
+    dst.timeScale().setVisibleLogicalRange(range); syncing = false;
+  });
+}
+syncRange(mainChart, rsiChart); syncRange(rsiChart, mainChart);
+function resize() {
+  mainChart.resize($('mainChart').clientWidth, $('mainChart').clientHeight);
+  rsiChart.resize($('rsiChart').clientWidth, $('rsiChart').clientHeight);
+}
+new ResizeObserver(resize).observe(document.body);
+
+function ema(values, period) {
+  const k = 2 / (period + 1); const out = []; let prev = null;
+  values.forEach((v, i) => { prev = prev == null ? v : v * k + prev * (1 - k); if (i >= period - 1) out.push({ time: v.time, value: prev }); });
+  return out;
+}
+function rsiCalc(data, period = 14) {
+  const out = []; let gains = 0, losses = 0;
+  for (let i = 1; i < data.length; i++) {
+    const diff = data[i].close - data[i-1].close;
+    const g = Math.max(diff, 0), l = Math.max(-diff, 0);
+    if (i <= period) { gains += g / period; losses += l / period; if (i === period) out.push({ time: data[i].time, value: losses === 0 ? 100 : 100 - 100 / (1 + gains / losses) }); }
+    else { gains = (gains * (period - 1) + g) / period; losses = (losses * (period - 1) + l) / period; out.push({ time: data[i].time, value: losses === 0 ? 100 : 100 - 100 / (1 + gains / losses) }); }
+  }
+  return out;
+}
+function refreshIndicators() {
+  ema20Series.setData(ema(candles.map(c => ({ time:c.time, value:c.close })), 20));
+  ema50Series.setData(ema(candles.map(c => ({ time:c.time, value:c.close })), 50));
+  const r = rsiCalc(candles); rsiSeries.setData(r);
+  if (r.length) $('rsiVal').textContent = r[r.length-1].value.toFixed(1);
+}
+function setLegend(c) {
+  const p = symInfo().prec;
+  if (!c) { $('lgOhlc').textContent = 'O — H — L — C —'; return; }
+  const chg = c.open ? (c.close - c.open) / c.open * 100 : 0;
+  $('lgOhlc').innerHTML = `O ${fmt(c.open,p)} &nbsp;H ${fmt(c.high,p)} &nbsp;L ${fmt(c.low,p)} &nbsp;C ${fmt(c.close,p)} &nbsp;<span class="${chg>=0?'up':'down'}">${chg>=0?'+':''}${chg.toFixed(2)}%</span>`;
+}
+mainChart.subscribeCrosshairMove(param => {
+  if (!param || !param.time) { setLegend(candles[candles.length-1]); return; }
+  setLegend(candleMap.get(param.time));
+});
+function redrawLines() {
+  priceLines.forEach(l => candleSeries.removePriceLine(l)); priceLines = [];
+  (hlines.get(state.symbol) || []).forEach(price => {
+    priceLines.push(candleSeries.createPriceLine({ price, color:'#f0b90b', lineWidth:1, lineStyle:LightweightCharts.LineStyle.Dashed, axisLabelVisible:true, title: fmt(price, symInfo().prec) }));
+  });
+}
+mainChart.subscribeClick(param => {
+  if (!state.draw || !param || !param.point) return;
+  const price = candleSeries.coordinateToPrice(param.point.y);
+  if (price == null) return;
+  const arr = hlines.get(state.symbol) || [];
+  const tol = price * 0.002;
+  const idx = arr.findIndex(p => Math.abs(p - price) <= tol);
+  if (idx >= 0) arr.splice(idx, 1); else arr.push(price);
+  hlines.set(state.symbol, arr); redrawLines();
+});
+$('hlineBtn').onclick = () => { state.draw = !state.draw; $('hlineBtn').classList.toggle('active', state.draw); $('mainChart').style.cursor = state.draw ? 'crosshair' : 'default'; };
+$('clearBtn').onclick = () => { hlines.set(state.symbol, []); redrawLines(); };
+$('emaBtn').onclick = () => { state.ema = !state.ema; $('emaBtn').classList.toggle('active', state.ema); ema20Series.applyOptions({ visible: state.ema }); ema50Series.applyOptions({ visible: state.ema }); };
+$('rsiBtn').onclick = () => { state.rsi = !state.rsi; $('rsiBtn').classList.toggle('active', state.rsi); $('rsiChart').classList.toggle('hidden', !state.rsi); resize(); };
+
+// ---- data sources (direct from browser) ----
+async function fetchJSON(url) { const r = await fetch(url, { cache:'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function fromBinance(symbol, interval) {
+  const k = await fetchJSON(`https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=500`);
+  const data = k.map(c => ({ time: Math.floor(c[0]/1000), open:+c[1], high:+c[2], low:+c[3], close:+c[4], volume:+c[5] }));
+  let st = null;
+  try { const t = await fetchJSON(`https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${symbol}`);
+    st = { changePct:+t.priceChangePercent, high:+t.highPrice, low:+t.lowPrice, volume:+t.quoteVolume }; } catch (_) {}
+  return { source:'Binance Vision', candles:data, stats:st };
+}
+async function fromOKX(symbol, interval) {
+  const j = await fetchJSON(`https://www.okx.com/api/v5/market/candles?instId=${symbol.replace('USDT','-USDT')}&bar=${OKX_BAR[interval]}&limit=300`);
+  const data = j.data.map(c => ({ time: Math.floor(+c[0]/1000), open:+c[1], high:+c[2], low:+c[3], close:+c[4], volume:+c[5] })).sort((a,b)=>a.time-b.time);
+  return { source:'OKX', candles:data, stats:null };
+}
+async function fromKraken(symbol, interval) {
+  const pair = KRAKEN_PAIR[symbol]; if (!pair) throw new Error('no pair');
+  const j = await fetchJSON(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${KRAKEN_MIN[interval]}`);
+  const key = Object.keys(j.result).find(k => k !== 'last');
+  const data = j.result[key].map(c => ({ time:+c[0], open:+c[1], high:+c[2], low:+c[3], close:+c[4], volume:+c[6] }));
+  return { source:'Kraken', candles:data, stats:null };
+}
+async function fromCoinbase(symbol, interval) {
+  const j = await fetchJSON(`https://api.exchange.coinbase.com/products/${COINBASE_PAIR[symbol]}/candles?granularity=${COINBASE_GRAN[interval]}`);
+  let data = j.map(c => ({ time:+c[0], open:+c[3], high:+c[2], low:+c[1], close:+c[4], volume:+c[5] })).sort((a,b)=>a.time-b.time);
+  if (interval === '1w') {
+    const weeks = [];
+    for (const c of data) {
+      const d = new Date(c.time*1000); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay()+6)%7)); d.setUTCHours(0,0,0,0);
+      const wt = Math.floor(d.getTime()/1000); const last = weeks[weeks.length-1];
+      if (last && last.time === wt) { last.high=Math.max(last.high,c.high); last.low=Math.min(last.low,c.low); last.close=c.close; last.volume+=c.volume; }
+      else weeks.push({ ...c, time: wt });
+    }
+    data = weeks;
+  }
+  return { source:'Coinbase', candles:data, stats:null };
+}
+async function fetchChain(symbol, interval) {
+  for (const fn of [fromBinance, fromOKX, fromKraken, fromCoinbase]) {
+    try { const d = await fn(symbol, interval); if (d.candles.length > 5) return d; } catch (_) {}
+  }
+  throw new Error('all sources failed');
+}
+
+// ---- apply / live ----
+function applyData() {
+  const p = symInfo().prec;
+  candleSeries.applyOptions({ priceFormat: { type:'price', precision:p, minMove: Math.pow(10, -p) } });
+  candleSeries.setData(candles);
+  volSeries.setData(candles.map(c => ({ time:c.time, value:c.volume, color: c.close >= c.open ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)' })));
+  refreshIndicators();
+  candleMap = new Map(candles.map(c => [c.time, c]));
+  lastTime = candles.length ? candles[candles.length-1].time : 0;
+  setLegend(candles[candles.length-1]);
+  $('lgSym').textContent = symInfo().name;
+  $('lgPair').textContent = symInfo().pair + ' · ' + state.interval;
+  if (stats) {
+    $('lgChg').innerHTML = `<span class="${stats.changePct>=0?'up':'down'}">${stats.changePct>=0?'+':''}${stats.changePct.toFixed(2)}% (24j)</span>`;
+    $('lgStats').textContent = `High ${fmt(stats.high,p)} · Low ${fmt(stats.low,p)} · Vol $${(stats.volume/1e6).toFixed(1)}M`;
+  } else { $('lgChg').textContent = ''; $('lgStats').textContent = ''; }
+  redrawLines();
+}
+function setStatus(ok, text) {
+  $('statusDot').className = 'dot ' + (ok ? 'live' : 'err');
+  $('statusText').textContent = text;
+  if (ok) $('lastUpd').textContent = 'Update ' + new Date().toLocaleTimeString('id-ID');
+}
+function stopLive() {
+  if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  wsMode = false;
+}
+function startPolling() {
+  stopLive();
+  pollTimer = setInterval(async () => {
+    try {
+      const j = await fetchChain(state.symbol, state.interval);
+      const fresh = j.candles.filter(c => c.time >= lastTime);
+      fresh.forEach(c => {
+        candleSeries.update(c);
+        volSeries.update({ time:c.time, value:c.volume, color: c.close >= c.open ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)' });
+        const i = candles.findIndex(x => x.time === c.time);
+        if (i >= 0) candles[i] = c; else candles.push(c);
+        candleMap.set(c.time, c);
+      });
+      if (fresh.length) { lastTime = candles[candles.length-1].time; refreshIndicators(); setLegend(candles[candles.length-1]); }
+      sourceName = j.source; setStatus(true, 'Live · ' + sourceName + ' (polling)');
+      $('errBox').style.display = 'none';
+    } catch (e) { setStatus(false, 'Gagal terhubung — mencoba lagi…'); }
+  }, 5000);
+}
+function startWS() {
+  stopLive(); wsMode = true;
+  const stream = state.symbol.toLowerCase() + '@kline_' + state.interval;
+  ws = new WebSocket('wss://data-stream.binance.vision/ws/' + stream);
+  let opened = false;
+  ws.onopen = () => { opened = true; setStatus(true, 'Live · Binance Vision (WS)'); };
+  ws.onmessage = ev => {
+    try {
+      const k = JSON.parse(ev.data).k; if (!k) return;
+      const c = { time: Math.floor(k.t/1000), open:+k.o, high:+k.h, low:+k.l, close:+k.c, volume:+k.v };
+      candleSeries.update(c);
+      volSeries.update({ time:c.time, value:c.volume, color: c.close >= c.open ? 'rgba(38,166,154,0.5)' : 'rgba(239,83,80,0.5)' });
+      const i = candles.findIndex(x => x.time === c.time);
+      if (i >= 0) candles[i] = c; else candles.push(c);
+      candleMap.set(c.time, c); lastTime = c.time;
+      refreshIndicators(); setLegend(c);
+      $('lastUpd').textContent = 'Update ' + new Date().toLocaleTimeString('id-ID');
+    } catch (_) {}
+  };
+  ws.onerror = () => { if (!opened && wsMode) startPolling(); };
+  ws.onclose = () => { if (wsMode) { wsMode = false; startPolling(); } };
+}
+async function loadAll(resetView) {
+  stopLive();
+  try {
+    const j = await fetchChain(state.symbol, state.interval);
+    candles = j.candles; stats = j.stats; sourceName = j.source;
+    applyData();
+    if (resetView) mainChart.timeScale().scrollToRealTime();
+    $('errBox').style.display = 'none';
+    setStatus(true, 'Live · ' + sourceName);
+    if (sourceName === 'Binance Vision') startWS(); else startPolling();
+  } catch (e) {
+    setStatus(false, 'Gagal terhubung');
+    $('errText').textContent = 'Data gagal dimuat dari semua sumber. Periksa koneksi internet.';
+    $('errBox').style.display = 'block';
+  }
+}
+loadAll(true);
+</script>
+</body>
+</html>
